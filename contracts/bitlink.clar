@@ -242,3 +242,71 @@
     })
   )
 )
+
+;; Initiates dispute resolution process with timelock
+(define-public (challenge-channel-state
+    (channel-id (buff 32))
+    (counterparty principal)
+    (claimed-balance-a uint)
+    (claimed-balance-b uint)
+    (state-signature (buff 65))
+  )
+  (let (
+      (channel-key {
+        channel-id: channel-id,
+        party-a: tx-sender,
+        party-b: counterparty,
+      })
+      (channel-state (unwrap! (map-get? payment-channels channel-key) ERR_CHANNEL_NOT_FOUND))
+      (challenge-message (construct-channel-message channel-id claimed-balance-a claimed-balance-b))
+    )
+    ;; Validate challenge parameters
+    (asserts! (validate-channel-id channel-id) ERR_INVALID_PARAMETERS)
+    (asserts! (validate-signature-format state-signature) ERR_INVALID_PARAMETERS)
+    (asserts! (get status channel-state) ERR_CHANNEL_CLOSED)
+    (asserts!
+      (validate-balance-distribution claimed-balance-a claimed-balance-b
+        (get total-funds channel-state)
+      )
+      ERR_INSUFFICIENT_BALANCE
+    )
+
+    ;; Verify challenge signature
+    (asserts!
+      (verify-party-signature challenge-message state-signature tx-sender)
+      ERR_INVALID_SIGNATURE
+    )
+
+    ;; Start dispute timelock
+    (map-set payment-channels channel-key
+      (merge channel-state {
+        dispute-expiry: (+ stacks-block-height DISPUTE_PERIOD_BLOCKS),
+        balance-a: claimed-balance-a,
+        balance-b: claimed-balance-b,
+      })
+    )
+
+    (ok (+ stacks-block-height DISPUTE_PERIOD_BLOCKS))
+  )
+)
+
+;; Executes final settlement after dispute period expires
+(define-public (finalize-dispute
+    (channel-id (buff 32))
+    (counterparty principal)
+  )
+  (let (
+      (channel-key {
+        channel-id: channel-id,
+        party-a: tx-sender,
+        party-b: counterparty,
+      })
+      (channel-state (unwrap! (map-get? payment-channels channel-key) ERR_CHANNEL_NOT_FOUND))
+      (final-balance-a (get balance-a channel-state))
+      (final-balance-b (get balance-b channel-state))
+    )
+    ;; Ensure dispute period has elapsed
+    (asserts! (validate-channel-id channel-id) ERR_INVALID_PARAMETERS)
+    (asserts! (>= stacks-block-height (get dispute-expiry channel-state))
+      ERR_DISPUTE_PERIOD_ACTIVE
+    )
