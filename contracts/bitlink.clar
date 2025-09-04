@@ -310,3 +310,79 @@
     (asserts! (>= stacks-block-height (get dispute-expiry channel-state))
       ERR_DISPUTE_PERIOD_ACTIVE
     )
+
+    ;; Execute final distribution
+    (try! (as-contract (stx-transfer? final-balance-a tx-sender tx-sender)))
+    (try! (as-contract (stx-transfer? final-balance-b tx-sender counterparty)))
+
+    ;; Archive channel
+    (map-set payment-channels channel-key
+      (merge channel-state {
+        status: false,
+        balance-a: u0,
+        balance-b: u0,
+        total-funds: u0,
+      })
+    )
+
+    (ok {
+      final-balance-a: final-balance-a,
+      final-balance-b: final-balance-b,
+    })
+  )
+)
+
+;; QUERY FUNCTIONS
+
+;; Retrieves comprehensive channel information
+(define-read-only (get-channel-details
+    (channel-id (buff 32))
+    (party-a principal)
+    (party-b principal)
+  )
+  (map-get? payment-channels {
+    channel-id: channel-id,
+    party-a: party-a,
+    party-b: party-b,
+  })
+)
+
+;; Returns current block height for dispute timing
+(define-read-only (get-current-block-height)
+  stacks-block-height
+)
+
+;; Calculates remaining dispute period blocks
+(define-read-only (get-dispute-time-remaining
+    (channel-id (buff 32))
+    (party-a principal)
+    (party-b principal)
+  )
+  (match (map-get? payment-channels {
+    channel-id: channel-id,
+    party-a: party-a,
+    party-b: party-b,
+  })
+    channel-data (if (> (get dispute-expiry channel-data) stacks-block-height)
+      (some (- (get dispute-expiry channel-data) stacks-block-height))
+      (some u0)
+    )
+    none
+  )
+)
+
+;; EMERGENCY PROTOCOLS
+
+;; Emergency fund recovery - owner-only function for critical situations
+(define-public (emergency-fund-recovery)
+  (begin
+    (asserts! (is-eq tx-sender OWNER) ERR_UNAUTHORIZED)
+    (let ((contract-balance (stx-get-balance (as-contract tx-sender))))
+      (and
+        (> contract-balance u0)
+        (try! (as-contract (stx-transfer? contract-balance tx-sender OWNER)))
+      )
+    )
+    (ok true)
+  )
+)
