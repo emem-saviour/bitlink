@@ -80,3 +80,82 @@
   )
   (is-eq (+ balance-a balance-b) total)
 )
+
+;; CRYPTOGRAPHIC FUNCTIONS
+
+(define-private (serialize-uint (value uint))
+  (unwrap-panic (to-consensus-buff? value))
+)
+
+(define-private (construct-channel-message
+    (channel-id (buff 32))
+    (balance-a uint)
+    (balance-b uint)
+  )
+  (concat (concat channel-id (serialize-uint balance-a))
+    (serialize-uint balance-b)
+  )
+)
+
+(define-private (verify-party-signature
+    (message (buff 256))
+    (signature (buff 65))
+    (expected-signer principal)
+  )
+  ;; Simplified signature verification for demonstration
+  ;; In production, this would use proper cryptographic verification
+  (is-eq tx-sender expected-signer)
+)
+
+;; CHANNEL MANAGEMENT FUNCTIONS
+
+;; Establishes a new payment channel between two parties
+(define-public (establish-channel
+    (channel-id (buff 32))
+    (counterparty principal)
+    (funding-amount uint)
+  )
+  (let ((channel-key {
+      channel-id: channel-id,
+      party-a: tx-sender,
+      party-b: counterparty,
+    }))
+    ;; Comprehensive input validation
+    (asserts! (validate-channel-id channel-id) ERR_INVALID_PARAMETERS)
+    (asserts! (validate-amount funding-amount) ERR_INVALID_PARAMETERS)
+    (asserts! (not (is-eq tx-sender counterparty)) ERR_INVALID_PARAMETERS)
+    (asserts! (is-none (map-get? payment-channels channel-key))
+      ERR_CHANNEL_ALREADY_EXISTS
+    )
+
+    ;; Lock funds in contract
+    (try! (stx-transfer? funding-amount tx-sender (as-contract tx-sender)))
+
+    ;; Initialize channel state
+    (map-set payment-channels channel-key {
+      total-funds: funding-amount,
+      balance-a: funding-amount,
+      balance-b: u0,
+      status: true,
+      dispute-expiry: u0,
+      sequence-number: u0,
+    })
+
+    (ok channel-id)
+  )
+)
+
+;; Adds liquidity to an existing active channel
+(define-public (add-liquidity
+    (channel-id (buff 32))
+    (counterparty principal)
+    (additional-amount uint)
+  )
+  (let (
+      (channel-key {
+        channel-id: channel-id,
+        party-a: tx-sender,
+        party-b: counterparty,
+      })
+      (current-state (unwrap! (map-get? payment-channels channel-key) ERR_CHANNEL_NOT_FOUND))
+    )
