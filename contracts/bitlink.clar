@@ -159,3 +159,86 @@
       })
       (current-state (unwrap! (map-get? payment-channels channel-key) ERR_CHANNEL_NOT_FOUND))
     )
+    ;; Validate inputs and channel state
+    (asserts! (validate-channel-id channel-id) ERR_INVALID_PARAMETERS)
+    (asserts! (validate-amount additional-amount) ERR_INVALID_PARAMETERS)
+    (asserts! (get status current-state) ERR_CHANNEL_CLOSED)
+
+    ;; Transfer additional funds
+    (try! (stx-transfer? additional-amount tx-sender (as-contract tx-sender)))
+
+    ;; Update channel balances
+    (map-set payment-channels channel-key
+      (merge current-state {
+        total-funds: (+ (get total-funds current-state) additional-amount),
+        balance-a: (+ (get balance-a current-state) additional-amount),
+      })
+    )
+
+    (ok additional-amount)
+  )
+)
+
+;; Cooperative channel closure with dual consent
+(define-public (settle-channel
+    (channel-id (buff 32))
+    (counterparty principal)
+    (final-balance-a uint)
+    (final-balance-b uint)
+    (party-a-signature (buff 65))
+    (party-b-signature (buff 65))
+  )
+  (let (
+      (channel-key {
+        channel-id: channel-id,
+        party-a: tx-sender,
+        party-b: counterparty,
+      })
+      (channel-state (unwrap! (map-get? payment-channels channel-key) ERR_CHANNEL_NOT_FOUND))
+      (settlement-message (construct-channel-message channel-id final-balance-a final-balance-b))
+    )
+    ;; Comprehensive validation suite
+    (asserts! (validate-channel-id channel-id) ERR_INVALID_PARAMETERS)
+    (asserts! (validate-signature-format party-a-signature)
+      ERR_INVALID_PARAMETERS
+    )
+    (asserts! (validate-signature-format party-b-signature)
+      ERR_INVALID_PARAMETERS
+    )
+    (asserts! (get status channel-state) ERR_CHANNEL_CLOSED)
+    (asserts!
+      (validate-balance-distribution final-balance-a final-balance-b
+        (get total-funds channel-state)
+      )
+      ERR_INSUFFICIENT_BALANCE
+    )
+
+    ;; Verify both parties' consent
+    (asserts!
+      (and
+        (verify-party-signature settlement-message party-a-signature tx-sender)
+        (verify-party-signature settlement-message party-b-signature counterparty)
+      )
+      ERR_INVALID_SIGNATURE
+    )
+
+    ;; Execute final settlement
+    (try! (as-contract (stx-transfer? final-balance-a tx-sender tx-sender)))
+    (try! (as-contract (stx-transfer? final-balance-b tx-sender counterparty)))
+
+    ;; Mark channel as permanently closed
+    (map-set payment-channels channel-key
+      (merge channel-state {
+        status: false,
+        balance-a: u0,
+        balance-b: u0,
+        total-funds: u0,
+      })
+    )
+
+    (ok {
+      balance-a: final-balance-a,
+      balance-b: final-balance-b,
+    })
+  )
+)
